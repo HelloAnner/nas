@@ -16,20 +16,25 @@
 
 ## 安装与构建
 
-方式 A：使用 Makefile（推荐）
+方式 A：使用 build.sh（推荐）
 ```bash
 cd nas
-make           # 自动生成二进制：nas-uploader
-./nas-uploader -h
+./build.sh
+# 产物：
+#   dist/mac/nas
+#   dist/linux/nas
+#   dist/windows/nas.exe
+
+# 运行本机（例如 macOS）
+./dist/mac/nas -h
 ```
 
-方式 B：直接 go 命令
+方式 B：直接 go 命令（仅构建当前平台）
 ```bash
 cd nas
-go build -o nas-uploader ./...
-./nas-uploader -h
+go build -o nas ./...
+./nas -h
 ```
-
 ## 配置文件
 
 - 示例：`nas/config.toml.example`
