@@ -1,0 +1,19 @@
+host = "192.168.31.41"
+port = 21
+username = "Anner"
+# 建议使用环境变量或在本地 config.toml 填写密码；此示例文件不会被上传密码
+password = "CHANGE_ME"
+
+# ftps_mode: "explicit"(默认) 或 "implicit"（通常990端口）
+ftps_mode = "explicit"
+
+# NAS常用自签名证书，默认跳过校验。部署正式证书后建议改为 false。
+insecure_skip_verify = true
+
+# 连接超时（秒）
+timeout_seconds = 15
+# 某些环境下 FTPS 的 EPSV 会导致数据连接异常，可按需禁用
+# disable_epsv = true
+
+# 命中这些后缀的文件会先压缩为 zip 再上传（逗号分隔，不带点）。例如：只压缩 csv
+# zip_exts = "csv"

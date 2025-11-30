@@ -1,0 +1,10 @@
+# local secrets
+config.toml
+
+# build artifacts
+nas-uploader
+dist/
+*.exe
+*.test
+test*
+nas
