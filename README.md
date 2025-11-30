@@ -61,7 +61,8 @@ timeout_seconds = 15
 - `-list`：上传后列出远端目标目录，默认开启。
 - `-progress`：是否显示进度条，默认 `true`。
 - `-concurrency int`：并发上传线程数，默认 1；可按需调到 2 或 3 以提升速度（取决于网络/NAS 稳定性）。
-- `-zip-exts string`：逗号分隔的后缀集合（不带点），命中的文件会先在本地 `./tmp/nas-uploader-YYYYMMDD_HHMMSS` 目录压缩为 zip，再上传 zip 文件；上传完成后清理该临时目录。示例：`-zip-exts csv,exe`。
+- `-zip-exts string`：逗号分隔的后缀集合（不带点），命中的文件先压缩为 zip 再上传。临时目录位置由 `-tmp-base`/`tmp_base` 决定（见下）。示例：`-zip-exts csv,exe`。
+- `-tmp-base string`：临时目录根；空或 `pwd`=当前工作目录（默认）；`exe`=可执行文件目录；或填绝对路径（例如：`/Users/anner/code/nas/nas`）。
   
 > 默认行为为“失败即终止”（fail-fast）：任一文件上传失败，会立即取消尚未开始的任务并以非零退出码结束。这样能保证“全部正确才算成功”。
 
@@ -117,8 +118,8 @@ timeout_seconds = 15
 - 两种配置方式：
   1) 命令行：`-zip-exts csv,exe`；
   2) 配置文件：`zip_exts = "csv,exe"`；命令行参数优先级更高。
-- 行为：匹配集合的文件会在本地临时目录 `./tmp/nas-uploader-...` 压缩为 `.zip` 后再上传，远端文件名会追加 `.zip`；不改动你的本地源文件。
-- 清理：上传结束会清理本次临时目录；若 `./tmp` 为空会一并删除。
+- 行为：匹配集合的文件会在“`-tmp-base`/`tmp_base` 指定的根”下的 `tmp/nas-uploader-...` 目录压缩为 `.zip` 后再上传，远端文件名会追加 `.zip`；不改动你的本地源文件。
+- 清理：上传结束会清理本次临时目录；若 `tmp` 为空会一并删除。
 - 进度：压缩阶段会先显示单独的“压缩进度条”（动态显示当前压缩的文件名），压缩完成后再显示“上传进度条”。
 
 ## 异常与建议

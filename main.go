@@ -10,6 +10,7 @@ import (
     "io"
     "log"
     "os"
+    "os/exec"
     "path"
     "path/filepath"
     "regexp"
@@ -40,7 +41,13 @@ type Config struct {
     DisableEPSV         bool   `toml:"disable_epsv"`
     // Optional: comma-separated file extensions to zip before upload, e.g. "csv,exe"
     ZipExts             string `toml:"zip_exts"`
+    // Scheduler: if true, in -every 模式下某一轮失败将直接退出整个循环（默认 false=继续下一轮）
+    EveryFailExit       bool   `toml:"every_fail_exit"`
+    // Where to create tmp session dir: empty/"pwd"=当前工作目录(默认)；"exe"=可执行文件同目录；也可填绝对路径
+    TmpBase             string `toml:"tmp_base"`
 }
+
+var gQuiet bool
 
 // No code-level defaults: all connection fields must come from config.toml
 func defaultConfig() Config { return Config{} }
@@ -89,6 +96,9 @@ func main() {
         showProgress bool
         concurrency  int
         zipExtsFlag  string
+        everyStr     string
+        quiet        bool
+        tmpBaseFlag  string
     )
 
     flag.StringVar(&localPath, "local", "", "本地路径：要上传的文件或目录（支持绝对/相对路径）")
@@ -100,12 +110,31 @@ func main() {
     flag.BoolVar(&showProgress, "progress", true, "显示进度条（禁用可减少终端输出冲突）")
     flag.IntVar(&concurrency, "concurrency", 1, "并发上传线程数（默认 1，建议 1~3，视网络/NAS 稳定性而定）")
     flag.StringVar(&zipExtsFlag, "zip-exts", "", "逗号分隔的后缀列表，命中的文件先压缩为zip再上传，例如: csv,exe")
+    flag.StringVar(&everyStr, "every", "", "简单间隔，如 1min/5min/1h/5h；上一轮完成后再开始计时")
+    flag.BoolVar(&quiet, "q", false, "静默模式：不输出任何日志/进度")
+    flag.StringVar(&tmpBaseFlag, "tmp-base", "", "临时目录根：空或pwd=当前工作目录(默认)；exe=可执行文件目录；或绝对路径")
     flag.Parse()
 
+    if quiet {
+        log.SetOutput(io.Discard)
+        showProgress = false
+        listAfter = false
+        gQuiet = true
+    }
+
     if localPath == "" || remotePath == "" {
-        fmt.Println("用法: nas-uploader -local <本地路径> -remote <远程目录> [-regex <白名单正则>] [-config config.toml]")
+        fmt.Println("用法: nas -local <本地路径> -remote <远程目录> [-regex <白名单正则>] [-config config.toml]")
         flag.PrintDefaults()
         os.Exit(2)
+    }
+
+    if everyStr != "" {
+        dur, err := parseEvery(everyStr)
+        if err != nil { log.Fatalf("every 参数无效: %v", err) }
+        cfg, err := loadConfig(cfgPath)
+        if err != nil { log.Fatalf("加载配置失败: %v", err) }
+        scheduleLoop(dur, quiet, cfg.EveryFailExit)
+        return
     }
 
     // Resolve local absolute path early (used for computing relative paths).
@@ -180,6 +209,7 @@ func main() {
         zipList = strings.TrimSpace(cfg.ZipExts)
     }
     var tmpSessionDir string
+    tmpBase := chooseTmpBase(tmpBaseFlag, cfg.TmpBase)
     if zipList != "" {
         extSet := parseExtSet(zipList)
         // find candidates
@@ -194,11 +224,11 @@ func main() {
         if len(idx) > 0 {
             if dryRun {
                 for _, i := range idx {
-                    fmt.Printf("DRY-RUN 压缩: %s -> %s.zip\n", uploads[i].Local, uploads[i].Remote)
+                    if !gQuiet { fmt.Printf("DRY-RUN 压缩: %s -> %s.zip\n", uploads[i].Local, uploads[i].Remote) }
                 }
             } else {
                 log.Printf("准备压缩 %d 个文件（总计 %.1f MiB）", len(idx), float64(totalZipBytes)/1024.0/1024.0)
-                tmpRoot := filepath.Join(".", "tmp")
+                tmpRoot := filepath.Join(tmpBase, "tmp")
                 tmpSessionDir = filepath.Join(tmpRoot, "nas-uploader-"+time.Now().Format("20060102_150405"))
                 must(os.MkdirAll(tmpSessionDir, 0755))
 
@@ -235,7 +265,7 @@ func main() {
                     if err := zipSingleFileWithProgress(uploads[i].Local, zLocal, compBar); err != nil {
                         // cleanup then fail
                         _ = os.RemoveAll(tmpSessionDir)
-                        _ = removeIfEmpty(filepath.Join(".", "tmp"))
+                        _ = removeIfEmpty(filepath.Join(tmpBase, "tmp"))
                         if compP != nil { compP.Wait() }
                         log.Fatalf("压缩失败: %s -> %s: %v", uploads[i].Local, zLocal, err)
                     }
@@ -255,7 +285,7 @@ func main() {
 
     if dryRun {
         for _, u := range uploads {
-            fmt.Printf("DRY-RUN: %s -> %s\n", u.Local, u.Remote)
+            if !gQuiet { fmt.Printf("DRY-RUN: %s -> %s\n", u.Local, u.Remote) }
         }
         return
     }
@@ -429,8 +459,8 @@ func main() {
     // cleanup temp session dir if created
     if tmpSessionDir != "" {
         _ = os.RemoveAll(tmpSessionDir)
-        // if ./tmp is empty, try to remove
-        _ = removeIfEmpty(filepath.Join(".", "tmp"))
+        // if tmp root is empty, try to remove
+        _ = removeIfEmpty(filepath.Join(tmpBase, "tmp"))
     }
     if firstErr != nil { log.Fatalf("检测到失败，已取消其余任务：%v", firstErr) }
 
@@ -447,7 +477,7 @@ func main() {
                 for _, e := range entries {
                     typ := "FILE"
                     if e.Type == ftp.EntryTypeFolder { typ = "DIR" }
-                    fmt.Printf("- [%s] %s\n", typ, e.Name)
+                    if !gQuiet { fmt.Printf("- [%s] %s\n", typ, e.Name) }
                 }
             }
         } else {
@@ -564,7 +594,7 @@ func dumpRoot(c *ftp.ServerConn) {
         if e.Type == ftp.EntryTypeFolder {
             typ = "DIR"
         }
-        fmt.Printf("  - [%s] %s\n", typ, e.Name)
+        if !gQuiet { fmt.Printf("  - [%s] %s\n", typ, e.Name) }
     }
 }
 
@@ -734,4 +764,91 @@ func removeIfEmpty(dir string) error {
     }
     _ = names
     return nil
+}
+
+// exeDir returns the absolute directory of the current executable, resolving symlinks.
+func exeDir() string {
+    exe, err := os.Executable()
+    if err != nil { return "." }
+    real, err := filepath.EvalSymlinks(exe)
+    if err != nil { real = exe }
+    d := filepath.Dir(real)
+    if d == "" { return "." }
+    return d
+}
+
+// chooseTmpBase decides the tmp base directory.
+// Priority: flag > config > current working directory.
+// Special values: "exe" => exeDir(); "pwd" or "" => os.Getwd().
+func chooseTmpBase(flagVal, cfgVal string) string {
+    pick := strings.TrimSpace(flagVal)
+    if pick == "" { pick = strings.TrimSpace(cfgVal) }
+    if pick == "" || strings.EqualFold(pick, "pwd") {
+        if wd, err := os.Getwd(); err == nil { return wd }
+        return "."
+    }
+    if strings.EqualFold(pick, "exe") {
+        return exeDir()
+    }
+    // absolute or relative path provided
+    if !filepath.IsAbs(pick) {
+        if wd, err := os.Getwd(); err == nil {
+            return filepath.Join(wd, pick)
+        }
+    }
+    return pick
+}
+
+// parseEvery accepts values like "1min", "5min", "1h", "5h", also "1m", "5m".
+func parseEvery(s string) (time.Duration, error) {
+    x := strings.ToLower(strings.TrimSpace(s))
+    repl := []struct{ old, new string }{
+        {"minutes", "m"}, {"minute", "m"}, {"mins", "m"}, {"min", "m"},
+        {"hours", "h"}, {"hour", "h"}, {"hrs", "h"}, {"hr", "h"},
+    }
+    for _, r := range repl { x = strings.ReplaceAll(x, r.old, r.new) }
+    return time.ParseDuration(x)
+}
+
+// scheduleLoop re-exec current binary in a loop with the same args minus -every.
+// Sleep starts after each run completes.
+func scheduleLoop(every time.Duration, quiet bool, failExit bool) {
+    exe, err := os.Executable()
+    if err != nil { log.Fatalf("获取可执行路径失败: %v", err) }
+    args := filterEveryArg(os.Args[1:])
+    for {
+        start := time.Now()
+        cmd := exec.Command(exe, args...)
+        if quiet {
+            cmd.Stdout = io.Discard
+            cmd.Stderr = io.Discard
+        } else {
+            cmd.Stdout = os.Stdout
+            cmd.Stderr = os.Stderr
+            log.Printf("计划任务：开始一次上传（间隔 %s）", every)
+        }
+        runErr := cmd.Run()
+        if !quiet {
+            if runErr != nil { log.Printf("本次上传失败：%v", runErr) } else { log.Printf("本次上传完成，用时 %s", time.Since(start)) }
+        }
+        if runErr != nil && failExit {
+            if quiet { os.Exit(1) }
+            log.Printf("检测到失败且 every_fail_exit=true，退出定时循环。")
+            os.Exit(1)
+        }
+        time.Sleep(every)
+    }
+}
+
+// filterEveryArg removes -every and its value from args (supports -every=1min and -every 1min forms).
+func filterEveryArg(args []string) []string {
+    out := make([]string, 0, len(args))
+    skipNext := false
+    for i, a := range args {
+        if skipNext { skipNext = false; continue }
+        if strings.HasPrefix(a, "-every=") { continue }
+        if a == "-every" { if i+1 < len(args) { skipNext = true }; continue }
+        out = append(out, a)
+    }
+    return out
 }

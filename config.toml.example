@@ -17,3 +17,14 @@ timeout_seconds = 15
 
 # 命中这些后缀的文件会先压缩为 zip 再上传（逗号分隔，不带点）。例如：只压缩 csv
 # zip_exts = "csv"
+
+# 定时模式失败策略：
+# false（默认）：某一轮失败后，下一轮按间隔继续；
+# true：某一轮失败后，立即退出整个循环（返回非零码）。
+# every_fail_exit = false
+
+# 压缩临时目录根：
+# 空或 "pwd" = 当前工作目录（默认）；
+# "exe" = 可执行文件同目录；
+# 或者填写绝对路径（例如："/Users/anner/code/nas/nas"）。
+# tmp_base = "pwd"
