@@ -1,6 +1,6 @@
-# nas-uploader
+# nas
 
-一个简单好用的 FTPS 上传小工具（Go 编写）。支持：
+一个简单好用的 FTPS 上传/浏览小工具（Go 编写）。支持：
 - FTPS（Explicit/Implicit）连接，端口可配（默认 21）
 - 使用 `config.toml` 管理地址/账户/密码（已在 `.gitignore` 忽略），仓库附带 `config.toml.example`
 - 仅覆盖上传，不删除远端文件
@@ -9,6 +9,9 @@
 - 并发上传与进度条（适合大文件或海量小文件）
   - 仅显示“单个总进度条”（累计所有文件大小），更直观；若需要每文件进度可后续扩展。
   - 右侧实时显示“当前上传文件名”（并发>1 时显示“+N”提示仍有其它活跃上传）。
+ - 新增：基础浏览命令
+   - `nas ls [path]`：列出远端目录
+   - `nas pwd`：打印远端当前工作目录
 
 > 实测说明：多数 NAS 的 FTP/FTPS 登录后根目录为共享根（被 chroot），请将 `-remote` 指向共享名称而非 `/volume1/...`。例如：`-remote "/工作数据/xxx"`。
 
@@ -51,8 +54,19 @@ insecure_skip_verify = true      # 自签证书建议 true；如换正式证书�
 timeout_seconds = 15
 ```
 
-## 命令参数
+## 命令与参数
 
+顶层帮助：
+```bash
+nas -h
+```
+
+子命令：
+- `nas upload`：上传文件/目录（兼容旧版：不写 `upload` 也可以，直接 `nas -local ... -remote ...`）。
+- `nas ls [path]`：列目录；不传 path 时等价于 `nas ls .`（通常是共享根）。
+- `nas pwd`：显示远端当前工作目录。
+
+`upload` 关键参数：
 - `-local string`：本地文件或目录（支持绝对/相对）。若为目录，按其下相对路径保持结构上传。
 - `-remote string`：远端目标目录（支持绝对/相对，建议指向共享，例如 `/工作数据/我的目录`）。
 - `-regex string`：白名单正则，匹配“文件名”才上传；未配置表示全部文件。
@@ -63,26 +77,30 @@ timeout_seconds = 15
 - `-concurrency int`：并发上传线程数，默认 1；可按需调到 2 或 3 以提升速度（取决于网络/NAS 稳定性）。
 - `-zip-exts string`：逗号分隔的后缀集合（不带点），命中的文件先压缩为 zip 再上传。临时目录位置由 `-tmp-base`/`tmp_base` 决定（见下）。示例：`-zip-exts csv,exe`。
 - `-tmp-base string`：临时目录根；空或 `pwd`=当前工作目录（默认）；`exe`=可执行文件目录；或填绝对路径（例如：`/Users/anner/code/nas/nas`）。
+
+`ls` 参数：
+- `nas ls [-l] [path] [-config config.toml]`
+  - `-l`：长列表，包含大小和时间戳。
+
+`pwd` 参数：
+- `nas pwd [-config config.toml]`
   
 > 默认行为为“失败即终止”（fail-fast）：任一文件上传失败，会立即取消尚未开始的任务并以非零退出码结束。这样能保证“全部正确才算成功”。
 
-查看帮助：
-```bash
-./nas-uploader -h
-```
+更多帮助见：`nas <command> -h`。
 
 ## 使用示例
 
 1) 全量上传（全部文件）：
 ```bash
-./nas-uploader \
+nas upload \
   -local ./mydata \
   -remote "/工作数据/备份_2025"
 ```
 
 2) 仅上传 .txt 与 .md（白名单）：
 ```bash
-./nas-uploader \
+nas upload \
   -local ./notes \
   -remote "/工作数据/notes_sync" \
   -regex '.*\.(txt|md)$'
@@ -90,7 +108,7 @@ timeout_seconds = 15
 
 3) 预览将要上传哪些（不实际上传）：
 ```bash
-./nas-uploader \
+nas upload \
   -local ./photos \
   -remote "/工作数据/photos_2025" \
   -regex '.*\.(jpg|png)$' \
@@ -99,10 +117,17 @@ timeout_seconds = 15
 
 4) 并发与进度条：
 ```bash
-./nas-uploader \
+nas upload \
   -local ./big_project \
   -remote "/工作数据/big_project" \
   -concurrency 6 -progress true
+```
+
+5) 浏览远端：
+```bash
+nas ls /工作数据/big_project
+nas ls -l /工作数据
+nas pwd
 ```
 
 ## 行为细节

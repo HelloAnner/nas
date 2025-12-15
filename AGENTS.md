@@ -74,9 +74,21 @@
 - 遇到 `426/EOF/timeout`：启用 `disable_epsv = true`，或改用 implicit FTPS(990)/SFTP；
 - 对易被拦截的后缀启用压缩（`-zip-exts csv,exe` 或 `zip_exts = "csv,exe"`）。
 
+---
+
+## 补充（2025-12-15）
+
+- CLI 子命令约定：
+  - `nas upload`（兼容旧版 `nas -local ... -remote ...`）
+  - `nas ls [path]`：列目录，`-l` 显示大小和时间；`nas ls` 等价于 `nas ls .`；
+  - `nas pwd`：显示远端当前工作目录。
+- 帮助输出：顶层 `nas -h` 展示子命令列表与示例；各子命令 `-h` 打印详细参数。
+- 兼容性：保持既有上传逻辑、进度条、压缩、重试策略不变；`ls/pwd` 复用 `config.toml` 与 FTPS 拨号逻辑。
+- 错误提示：`ls` 在目录失败时提示“共享根 vs /volume1”并自动列出根目录辅助选择可写共享。
+- 文档：`README.md` 已同步更新命令说明与示例；新增日期 2025-12-15。
+
 ## 参考实现要点（文件）
 - CLI/核心逻辑：`nas/main.go`
 - 配置示例：`nas/config.toml.example`
 - 默认构建：`nas/Makefile`
 - 使用说明：`nas/README.md`
-

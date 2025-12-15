@@ -1,5 +1,18 @@
 package main
 
+/*
+功能: NAS FTPS 上传与管理小工具。原有上传能力基础上，新增子命令：
+  - nas ls  ：列出远端目录内容
+  - nas pwd ：打印远端当前工作目录
+
+作者: Anner
+创建时间: 2025-12-15
+
+说明:
+  - 仍保持向后兼容：不带子命令时按原有 -local/-remote 参数执行上传；也支持 `nas upload ...`。
+  - 所有连接参数从 config.toml 读取；日志、错误提示尽量友好并复用现有拨号与目录处理逻辑。
+*/
+
 import (
     "archive/zip"
     "crypto/tls"
@@ -86,6 +99,67 @@ func loadConfig(path string) (Config, error) {
 }
 
 func main() {
+    // 自定义顶层 Usage，展示子命令与示例
+    flag.Usage = func() {
+        fmt.Println("用法: nas <command> [options]\n")
+        fmt.Println("可用命令:")
+        fmt.Println("  upload   上传文件/目录（向后兼容：省略命令也会走上传）")
+        fmt.Println("  ls       列出远端目录内容")
+        fmt.Println("  pwd      显示远端当前工作目录\n")
+        fmt.Println("示例:")
+        fmt.Println("  nas upload -local ./data -remote /工作数据/data")
+        fmt.Println("  nas ls /工作数据/data")
+        fmt.Println("  nas pwd\n")
+        fmt.Println("使用 'nas <command> -h' 查看该命令详细帮助。")
+    }
+
+    if len(os.Args) < 2 {
+        // 兼容旧用法：直接 -local/-remote
+        if hasOldUploadFlags(os.Args[1:]) {
+            runUpload(os.Args[1:])
+            return
+        }
+        flag.Usage()
+        return
+    }
+    cmd := os.Args[1]
+    switch cmd {
+    case "upload":
+        runUpload(os.Args[2:])
+        return
+    case "ls":
+        runLs(os.Args[2:])
+        return
+    case "pwd":
+        runPwd(os.Args[2:])
+        return
+    case "-h", "--help", "help":
+        flag.Usage()
+        return
+    default:
+        // 未识别：若看起来像旧版 flags（以 '-' 开头），按上传处理；否则报帮助。
+        if strings.HasPrefix(cmd, "-") || hasOldUploadFlags(os.Args[1:]) {
+            runUpload(os.Args[1:])
+            return
+        }
+        fmt.Printf("未知命令: %s\n\n", cmd)
+        flag.Usage()
+        return
+    }
+}
+
+// hasOldUploadFlags 判断是否为旧版直接使用 -local/-remote 等参数的调用。
+func hasOldUploadFlags(args []string) bool {
+    for _, a := range args {
+        if strings.HasPrefix(a, "-local") || strings.HasPrefix(a, "-remote") || strings.HasPrefix(a, "-regex") {
+            return true
+        }
+    }
+    return false
+}
+
+// runUpload 保持原有上传逻辑，迁移为子命令与兼容入口共用。
+func runUpload(argv []string) {
     var (
         localPath  string
         remotePath string
@@ -101,19 +175,29 @@ func main() {
         tmpBaseFlag  string
     )
 
-    flag.StringVar(&localPath, "local", "", "本地路径：要上传的文件或目录（支持绝对/相对路径）")
-    flag.StringVar(&remotePath, "remote", "", "NAS远程路径：目标目录（支持绝对/相对路径）")
-    flag.StringVar(&regexPat, "regex", "", "可选：白名单正则（匹配文件名，命中才会上传）。未配置表示全部文件。")
-    flag.StringVar(&cfgPath, "config", "config.toml", "配置文件路径，默认：config.toml")
-    flag.BoolVar(&dryRun, "dry-run", false, "仅打印将要上传的文件，不实际上传")
-    flag.BoolVar(&listAfter, "list", true, "上传完成后列出远程目标目录中的文件")
-    flag.BoolVar(&showProgress, "progress", true, "显示进度条（禁用可减少终端输出冲突）")
-    flag.IntVar(&concurrency, "concurrency", 1, "并发上传线程数（默认 1，建议 1~3，视网络/NAS 稳定性而定）")
-    flag.StringVar(&zipExtsFlag, "zip-exts", "", "逗号分隔的后缀列表，命中的文件先压缩为zip再上传，例如: csv,exe")
-    flag.StringVar(&everyStr, "every", "", "简单间隔，如 1min/5min/1h/5h；上一轮完成后再开始计时")
-    flag.BoolVar(&quiet, "q", false, "静默模式：不输出任何日志/进度")
-    flag.StringVar(&tmpBaseFlag, "tmp-base", "", "临时目录根：空或pwd=当前工作目录(默认)；exe=可执行文件目录；或绝对路径")
-    flag.Parse()
+    fs := flag.NewFlagSet("upload", flag.ContinueOnError)
+    fs.SetOutput(os.Stdout)
+    fs.StringVar(&localPath, "local", "", "本地路径：要上传的文件或目录（支持绝对/相对路径）")
+    fs.StringVar(&remotePath, "remote", "", "NAS远程路径：目标目录（支持绝对/相对路径）")
+    fs.StringVar(&regexPat, "regex", "", "可选：白名单正则（匹配文件名，命中才会上传）。未配置表示全部文件。")
+    fs.StringVar(&cfgPath, "config", "config.toml", "配置文件路径，默认：config.toml")
+    fs.BoolVar(&dryRun, "dry-run", false, "仅打印将要上传的文件，不实际上传")
+    fs.BoolVar(&listAfter, "list", true, "上传完成后列出远程目标目录中的文件")
+    fs.BoolVar(&showProgress, "progress", true, "显示进度条（禁用可减少终端输出冲突）")
+    fs.IntVar(&concurrency, "concurrency", 1, "并发上传线程数（默认 1，建议 1~3，视网络/NAS 稳定性而定）")
+    fs.StringVar(&zipExtsFlag, "zip-exts", "", "逗号分隔的后缀列表，命中的文件先压缩为zip再上传，例如: csv,exe")
+    fs.StringVar(&everyStr, "every", "", "简单间隔，如 1min/5min/1h/5h；上一轮完成后再开始计时")
+    fs.BoolVar(&quiet, "q", false, "静默模式：不输出任何日志/进度")
+    fs.StringVar(&tmpBaseFlag, "tmp-base", "", "临时目录根：空或pwd=当前工作目录(默认)；exe=可执行文件目录；或绝对路径")
+    fs.Usage = func() {
+        fmt.Println("用法: nas upload -local <本地路径> -remote <远程目录> [其它选项]\n")
+        fs.PrintDefaults()
+        fmt.Println("\n示例:")
+        fmt.Println("  nas upload -local ./data -remote /工作数据/backup")
+        fmt.Println(`  nas upload -local ./notes -remote /工作数据/notes -regex '.*\.(md|txt)$'`)
+        fmt.Println("  nas upload -local ./csv -remote /工作数据/csv -zip-exts csv")
+    }
+    if err := fs.Parse(argv); err != nil { return }
 
     if quiet {
         log.SetOutput(io.Discard)
@@ -123,8 +207,7 @@ func main() {
     }
 
     if localPath == "" || remotePath == "" {
-        fmt.Println("用法: nas -local <本地路径> -remote <远程目录> [-regex <白名单正则>] [-config config.toml]")
-        flag.PrintDefaults()
+        fs.Usage()
         os.Exit(2)
     }
 
@@ -447,7 +530,7 @@ func main() {
             msg := strings.ToLower(res.err.Error())
             if strings.Contains(msg, "426") || strings.Contains(msg, "reset by peer") || strings.Contains(msg, "eof") {
                 log.Println("提示：出现 426/EOF/Reset by peer，这通常是 FTPS 数据连接不稳定。")
-                log.Println("建议：1) 并发使用 1（已默认）；2) 在 config.toml 加 disable_epsv = true；3) 仍异常可考虑改 SFTP；4) 已内置 TLS1.2+会话复用以提升兼容性。")
+                log.Println("建议：1) 并发使用 1（已默认）；2) 在 config.toml 加 disable_epsv = true；3) 仍异常可考虑改 SFTP；4) 已内置 TLS1.2+会话复用兼容性。")
             }
             cancel()
             if overall != nil { overall.Abort(true) }
@@ -474,14 +557,90 @@ func main() {
             if err != nil {
                 log.Printf("列目录失败（可能权限受限或路径不存在）: %v", err)
             } else {
-                for _, e := range entries {
-                    typ := "FILE"
-                    if e.Type == ftp.EntryTypeFolder { typ = "DIR" }
-                    if !gQuiet { fmt.Printf("- [%s] %s\n", typ, e.Name) }
-                }
+                printEntries(entries, true)
             }
         } else {
             log.Printf("列目录时建立连接失败: %v", err)
+        }
+    }
+}
+
+// runLs 实现 `nas ls [path]`。
+func runLs(argv []string) {
+    var cfgPath string
+    var long bool
+    var quiet bool
+    var p string
+    fs := flag.NewFlagSet("ls", flag.ContinueOnError)
+    fs.SetOutput(os.Stdout)
+    fs.StringVar(&cfgPath, "config", "config.toml", "配置文件路径，默认：config.toml")
+    fs.BoolVar(&long, "l", false, "长列表显示（包含大小/时间）")
+    fs.BoolVar(&quiet, "q", false, "静默模式：仅打印结果")
+    fs.Usage = func() {
+        fmt.Println("用法: nas ls [远程路径] [-l] [-config config.toml]\n")
+        fmt.Println("默认列出当前工作目录（通常为共享根）。")
+    }
+    if err := fs.Parse(argv); err != nil { return }
+    if fs.NArg() > 0 { p = fs.Arg(0) } else { p = "." }
+    if quiet {
+        log.SetOutput(io.Discard)
+        gQuiet = true
+    }
+    cfg, err := loadConfig(cfgPath)
+    must(err)
+    conn, err := dialFTPS(cfg)
+    must(err)
+    defer conn.Quit()
+    path := toFTPPath(p)
+    entries, err := conn.List(path)
+    if err != nil {
+        // 帮助用户判断共享根
+        log.Printf("列目录失败: %v\n提示：若你使用了 /volume1/...，请改为共享名路径（如 /工作数据/...）。根目录可写共享如下：", err)
+        dumpRoot(conn)
+        os.Exit(1)
+    }
+    printEntries(entries, long)
+}
+
+// runPwd 实现 `nas pwd`。
+func runPwd(argv []string) {
+    var cfgPath string
+    var quiet bool
+    fs := flag.NewFlagSet("pwd", flag.ContinueOnError)
+    fs.SetOutput(os.Stdout)
+    fs.StringVar(&cfgPath, "config", "config.toml", "配置文件路径，默认：config.toml")
+    fs.BoolVar(&quiet, "q", false, "静默模式：仅打印结果")
+    fs.Usage = func() {
+        fmt.Println("用法: nas pwd [-config config.toml]")
+    }
+    if err := fs.Parse(argv); err != nil { return }
+    if quiet { log.SetOutput(io.Discard); gQuiet = true }
+
+    cfg, err := loadConfig(cfgPath)
+    must(err)
+    conn, err := dialFTPS(cfg)
+    must(err)
+    defer conn.Quit()
+    if dir, err := conn.CurrentDir(); err == nil {
+        fmt.Println(dir)
+    } else {
+        log.Fatalf("获取当前目录失败: %v", err)
+    }
+}
+
+// printEntries 统一格式化输出目录项。
+func printEntries(entries []*ftp.Entry, long bool) {
+    for _, e := range entries {
+        if long {
+            typ := "-"
+            if e.Type == ftp.EntryTypeFolder { typ = "d" }
+            if e.Type == ftp.EntryTypeLink { typ = "l" }
+            ts := e.Time.Format("2006-01-02 15:04:05")
+            fmt.Printf("%s %10d %s %s\n", typ, e.Size, ts, e.Name)
+        } else {
+            label := "FILE"
+            if e.Type == ftp.EntryTypeFolder { label = "DIR" }
+            fmt.Printf("- [%s] %s\n", label, e.Name)
         }
     }
 }
